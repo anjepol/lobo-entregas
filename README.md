@@ -34,4 +34,5 @@ kubectl apply -f k8s/
 
 ## Secrets / configuración en GitHub
 - `KUBE_CONFIG`: kubeconfig del clúster en base64.
+- `JWT_SECRET`: secreto compartido de firma JWT.
 - Environments `staging` y `production` (este último con Required reviewers).

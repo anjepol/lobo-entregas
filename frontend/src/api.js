@@ -1,6 +1,7 @@
-const AUTH = import.meta.env.VITE_AUTH_URL || 'http://localhost:3001';
-const CATALOG = import.meta.env.VITE_CATALOG_URL || 'http://localhost:3002';
-const ORDERS = import.meta.env.VITE_ORDER_URL || 'http://localhost:3003';
+const env = import.meta.env || {};
+const AUTH = env.VITE_AUTH_URL || 'http://localhost:3001';
+const CATALOG = env.VITE_CATALOG_URL || 'http://localhost:3002';
+const ORDERS = env.VITE_ORDER_URL || 'http://localhost:3003';
 
 const json = async (res) => {
   const body = await res.json();
