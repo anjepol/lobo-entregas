@@ -26,6 +26,7 @@ cd auth-service && npm install && npm test
 kubectl apply -f k8s/
 # Frontend: http://<ip-nodo>:30080  |  APIs: 30001, 30002, 30003
 ```
+El frontend enruta `/auth`, `/graphql` y `/orders` a los servicios del clúster mediante Nginx.
 
 ## Flujo de trabajo
 - `main` (producción) y `staging` protegidas; todo cambio entra por Pull Request desde `feature/*`.
