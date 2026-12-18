@@ -50,6 +50,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-kubectl@v4
+      - name: Validar configuración de despliegue
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          test -n "$JWT_SECRET" || { echo "::error::Falta el secret JWT_SECRET"; exit 1; }
+          test -n "$KUBE_CONFIG" || { echo "::error::Falta el secret KUBE_CONFIG"; exit 1; }
       - name: Configurar kubeconfig
         run: |
           mkdir -p ~/.kube
@@ -78,6 +85,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: azure/setup-kubectl@v4
+      - name: Validar configuración de despliegue
+        env:
+          JWT_SECRET: ${{ secrets.JWT_SECRET }}
+          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        run: |
+          test -n "$JWT_SECRET" || { echo "::error::Falta el secret JWT_SECRET"; exit 1; }
+          test -n "$KUBE_CONFIG" || { echo "::error::Falta el secret KUBE_CONFIG"; exit 1; }
       - name: Configurar kubeconfig
         run: |
           mkdir -p ~/.kube
