@@ -1,6 +1,5 @@
 name: CD
 
-# Se ejecuta cuando CI termina bien en staging o main
 on:
   workflow_run:
     workflows: [CI]
@@ -9,7 +8,6 @@ on:
 
 env:
   REGISTRY: ghcr.io
-  NAMESPACE: lobo-entregas
 
 jobs:
   publish:
@@ -24,6 +22,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Validar archivos Docker Compose
+        env:
+          IMAGE_PREFIX: ghcr.io/anjepol/lobo-entregas
+          IMAGE_TAG: validation
+          JWT_SECRET: validation-only
+          WEB_PORT: 8080
+        run: docker compose -f docker-compose.prod.yml config --quiet
       - id: meta
         run: echo "tag=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
         env:
@@ -42,81 +47,72 @@ jobs:
             docker push $IMG:${{ steps.meta.outputs.tag }}
           done
 
-  deploy-staging:
+  deploy-vps:
     needs: publish
-    if: github.event.workflow_run.head_branch == 'staging'
+    if: github.event.workflow_run.head_branch == 'staging' || github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
-    environment: staging
+    environment: ${{ github.event.workflow_run.head_branch == 'main' && 'production' || 'staging' }}
+    permissions:
+      contents: read
+      packages: read
+    env:
+      DEPLOY_BRANCH: ${{ github.event.workflow_run.head_branch }}
+      IMAGE_TAG: ${{ needs.publish.outputs.tag }}
+      IMAGE_PREFIX: ghcr.io/${{ github.repository_owner }}/lobo-entregas
+      GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+      DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+      JWT_SECRET: ${{ secrets.JWT_SECRET }}
     steps:
       - uses: actions/checkout@v4
-      - uses: azure/setup-kubectl@v4
-      - name: Validar configuración de despliegue
-        env:
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - name: Validar configuración del VPS
         run: |
+          test -n "$DEPLOY_HOST" || { echo "::error::Falta el secret DEPLOY_HOST"; exit 1; }
+          test -n "$DEPLOY_USER" || { echo "::error::Falta el secret DEPLOY_USER"; exit 1; }
+          test -n "$DEPLOY_SSH_KEY" || { echo "::error::Falta el secret DEPLOY_SSH_KEY"; exit 1; }
+          test -n "$DEPLOY_KNOWN_HOSTS" || { echo "::error::Falta el secret DEPLOY_KNOWN_HOSTS"; exit 1; }
           test -n "$JWT_SECRET" || { echo "::error::Falta el secret JWT_SECRET"; exit 1; }
-          test -n "$KUBE_CONFIG" || { echo "::error::Falta el secret KUBE_CONFIG"; exit 1; }
-      - name: Configurar kubeconfig
+      - name: Configurar SSH
         run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
-      - name: Desplegar en staging
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/known_hosts
+          printf 'Host lobo-vps\n  HostName %s\n  User %s\n  IdentityFile ~/.ssh/deploy_key\n  IdentitiesOnly yes\n  StrictHostKeyChecking yes\n' \
+            "$DEPLOY_HOST" "$DEPLOY_USER" > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+      - name: Preparar configuración del entorno
+        id: target
         run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          NS=${NAMESPACE}-staging
-          kubectl create namespace $NS --dry-run=client -o yaml | kubectl apply -f -
-          kubectl -n $NS create secret generic lobo-secrets \
-            --from-literal=JWT_SECRET="${{ secrets.JWT_SECRET }}" \
-            --dry-run=client -o yaml | kubectl apply -f -
-          for f in k8s/0*.yaml k8s/*-service.yaml k8s/frontend.yaml; do
-            sed "s#namespace: lobo-entregas#namespace: $NS#; s#ghcr.io/OWNER#ghcr.io/$OWNER#" $f | kubectl apply -f -
-          done
-          for svc in auth-service catalog-service order-service frontend; do
-            kubectl -n $NS set image deployment/$svc $svc=$REGISTRY/$OWNER/lobo-entregas-$svc:${{ needs.publish.outputs.tag }}
-            kubectl -n $NS rollout status deployment/$svc --timeout=120s
-          done
-
-  deploy-production:
-    needs: publish
-    if: github.event.workflow_run.head_branch == 'main'
-    runs-on: ubuntu-latest
-    environment: production   # configurar "Required reviewers" para despliegue controlado
-    steps:
-      - uses: actions/checkout@v4
-      - uses: azure/setup-kubectl@v4
-      - name: Validar configuración de despliegue
-        env:
-          JWT_SECRET: ${{ secrets.JWT_SECRET }}
-          KUBE_CONFIG: ${{ secrets.KUBE_CONFIG }}
+          if [ "$DEPLOY_BRANCH" = "main" ]; then
+            echo "directory=/opt/lobo-entregas" >> "$GITHUB_OUTPUT"
+            echo "web_port=8080" >> "$GITHUB_OUTPUT"
+          else
+            echo "directory=/opt/lobo-entregas-staging" >> "$GITHUB_OUTPUT"
+            echo "web_port=8081" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Validar VPS y copiar Compose
         run: |
-          test -n "$JWT_SECRET" || { echo "::error::Falta el secret JWT_SECRET"; exit 1; }
-          test -n "$KUBE_CONFIG" || { echo "::error::Falta el secret KUBE_CONFIG"; exit 1; }
-      - name: Configurar kubeconfig
+          ssh lobo-vps 'docker --version && docker compose version'
+          ssh lobo-vps "mkdir -p '${{ steps.target.outputs.directory }}'"
+          scp docker-compose.prod.yml "lobo-vps:${{ steps.target.outputs.directory }}/compose.yml"
+      - name: Desplegar servicios en el VPS
         run: |
-          mkdir -p ~/.kube
-          echo "${{ secrets.KUBE_CONFIG }}" | base64 -d > ~/.kube/config
-      - name: Aplicar manifiestos
-        run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          for f in k8s/*.yaml; do sed "s#ghcr.io/OWNER#ghcr.io/$OWNER#" $f | kubectl apply -f -; done
-          kubectl -n $NAMESPACE create secret generic lobo-secrets \
-            --from-literal=JWT_SECRET="${{ secrets.JWT_SECRET }}" \
-            --dry-run=client -o yaml | kubectl apply -f -
-      - name: Actualizar imágenes y verificar
-        id: rollout
-        run: |
-          OWNER=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          for svc in auth-service catalog-service order-service frontend; do
-            kubectl -n $NAMESPACE set image deployment/$svc $svc=$REGISTRY/$OWNER/lobo-entregas-$svc:${{ needs.publish.outputs.tag }}
-          done
-          for svc in auth-service catalog-service order-service frontend; do
-            kubectl -n $NAMESPACE rollout status deployment/$svc --timeout=120s
-          done
-      - name: Rollback automático
-        if: failure() && steps.rollout.conclusion == 'failure'
-        run: |
-          for svc in auth-service catalog-service order-service frontend; do
-            kubectl -n $NAMESPACE rollout undo deployment/$svc || true
-          done
-          echo "::error::Despliegue fallido: se revirtió a la versión estable anterior"
+          printf 'IMAGE_PREFIX=%s\nIMAGE_TAG=%s\nJWT_SECRET=%s\nWEB_PORT=%s\n' \
+            "$IMAGE_PREFIX" "$IMAGE_TAG" "$JWT_SECRET" "${{ steps.target.outputs.web_port }}" \
+            | ssh lobo-vps "umask 077 && cat > '${{ steps.target.outputs.directory }}/.env'"
+          printf '%s' "$GHCR_TOKEN" | ssh lobo-vps \
+            "docker login ghcr.io -u '${{ github.actor }}' --password-stdin"
+          ssh lobo-vps "DEPLOY_DIRECTORY='${{ steps.target.outputs.directory }}' bash -s" <<'EOF'
+          set -e
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          cd "$DEPLOY_DIRECTORY"
+          docker compose --env-file .env -f compose.yml pull
+          docker compose --env-file .env -f compose.yml up -d --remove-orphans --wait --wait-timeout 180
+          docker compose --env-file .env -f compose.yml ps
+          EOF
