@@ -26,7 +26,7 @@ export const fetchRestaurants = () =>
     method: 'POST',
     headers: headers(),
     body: JSON.stringify({
-      query: '{ restaurants { id name address menu { name price } } }',
+      query: '{ restaurants { id name address menu { name description price } } }',
     }),
   })
     .then(json)
